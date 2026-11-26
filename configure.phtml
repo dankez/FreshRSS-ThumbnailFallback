@@ -1,0 +1,24 @@
+<?php
+declare(strict_types=1);
+/** @var ThumbnailFallbackExtension $this */
+?>
+<form action="<?= _url('extension', 'configure', 'e', urlencode($this->getName())) ?>" method="post">
+	<input type="hidden" name="_csrf" value="<?= FreshRSS_Auth::csrfToken() ?>" />
+	<p><?= _t('ext.thumbnailfallback.description') ?></p>
+	<?php foreach (ThumbnailFallbackExtension::OPTIONS as $option): ?>
+	<div class="form-group">
+		<label class="group-name" for="thumbnail_<?= $option ?>"><?= _t('ext.thumbnailfallback.' . $option) ?></label>
+		<div class="group-controls">
+			<input type="checkbox" name="<?= $option ?>" id="thumbnail_<?= $option ?>" value="1"
+				<?= $this->optionEnabled($option) ? 'checked' : '' ?> />
+		</div>
+	</div>
+	<?php endforeach; ?>
+	<p><?= _t('ext.thumbnailfallback.note') ?></p>
+	<div class="form-group form-actions">
+		<div class="group-controls">
+			<button type="submit" class="btn btn-important"><?= _t('gen.action.submit') ?></button>
+			<button type="reset" class="btn"><?= _t('gen.action.cancel') ?></button>
+		</div>
+	</div>
+</form>
