@@ -6,13 +6,14 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 	public const OPTIONS = ['content_images', 'page_metadata', 'page_images', 'site_logo', 'backfill'];
 	private int $requests = 0;
 	private bool $maintained = false;
+	private bool $cleaned = false;
 
 	#[\Override]
 	public function init(): void {
 		$this->registerTranslates();
 		$this->registerHook('entry_before_insert', [$this, 'enrich'], 100);
 		$this->registerHook('entry_before_update', [$this, 'enrich'], 100);
-		$this->registerHook('freshrss_user_maintenance', [$this, 'backfill']);
+		$this->registerHook('freshrss_user_maintenance', [$this, 'maintenance']);
 	}
 
 	#[\Override]
@@ -40,7 +41,7 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 	}
 
 	private function cacheVariant(): string {
-		return '2:' . (int)$this->optionEnabled('content_images') . (int)$this->optionEnabled('page_metadata')
+		return '3:' . (int)$this->optionEnabled('content_images') . (int)$this->optionEnabled('page_metadata')
 			. (int)$this->optionEnabled('page_images') . (int)$this->optionEnabled('site_logo');
 	}
 
@@ -97,19 +98,8 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 				if (preg_match('/logo|avatar|favicon|tracking|advert/i', $img->getAttribute('class') . ' ' . $img->getAttribute('alt'))) {
 					continue;
 				}
-				foreach (['data-src', 'data-original', 'data-lazy-src', 'src'] as $attribute) {
-					$url = $this->imageUrl($img->getAttribute($attribute) ?? '', $base);
-					if ($url !== null) {
-						return $url;
-					}
-				}
-				$srcset = $img->getAttribute('data-srcset') ?: ($img->getAttribute('srcset') ?? '');
-				foreach (explode(',', $srcset) as $candidate) {
-					$url = $this->imageUrl(preg_split('/\s+/', trim($candidate))[0] ?? '', $base);
-					if ($url !== null) {
-						return $url;
-					}
-				}
+				$url = $this->elementImage($img, $base);
+				if ($url !== null) return $url;
 			}
 			if ($page && $this->optionEnabled('site_logo')) {
 				return $this->extractLogo($doc, $base);
@@ -127,14 +117,31 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 				$attributes[$name] = $img->getAttribute($name) ?? '';
 			}
 			if (!preg_match('/logo/i', implode(' ', $attributes))) continue;
-			foreach (['data-src', 'data-original', 'data-lazy-src', 'src'] as $name) {
-				$url = $this->imageUrl($attributes[$name], $base, true);
-				if ($url !== null) return $url;
+			$url = $this->elementImage($img, $base, true);
+			if ($url !== null) return $url;
+		}
+		return null;
+	}
+
+	private function elementImage(Dom\Element $img, string $base, bool $allowLogo = false): ?string {
+		foreach (['data-srcset', 'srcset'] as $attribute) {
+			$candidates = [];
+			foreach (explode(',', $img->getAttribute($attribute) ?? '') as $candidate) {
+				if (!preg_match('/^\s*(\S+)(?:\s+(\d+(?:\.\d+)?)(w|x))?\s*$/', $candidate, $match)) continue;
+				$url = $this->imageUrl($match[1], $base, $allowLogo);
+				$width = isset($match[2]) ? (float)$match[2] * ($match[3] === 'x' ? 80 : 1) : 80;
+				if ($url !== null && $width > 0) $candidates[] = ['url' => $url, 'width' => $width];
 			}
-			foreach (explode(',', $attributes['data-srcset'] ?: $attributes['srcset']) as $candidate) {
-				$url = $this->imageUrl(preg_split('/\s+/', trim($candidate))[0] ?? '', $base, true);
-				if ($url !== null) return $url;
+			if ($candidates === []) continue;
+			usort($candidates, static fn(array $a, array $b): int => $a['width'] <=> $b['width']);
+			foreach ($candidates as $candidate) {
+				if ($candidate['width'] >= 160) return $candidate['url'];
 			}
+			return $candidates[count($candidates) - 1]['url'];
+		}
+		foreach (['data-src', 'data-original', 'data-lazy-src', 'src'] as $attribute) {
+			$url = $this->imageUrl($img->getAttribute($attribute) ?? '', $base, $allowLogo);
+			if ($url !== null) return $url;
 		}
 		return null;
 	}
@@ -196,6 +203,7 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 		$directory = $this->directory();
 		$cache = $directory . '/page-' . hash('sha256', $this->cacheVariant() . "\n" . $link) . '.json';
 		$cached = is_file($cache) ? json_decode((string)file_get_contents($cache), true) : null;
+		if (is_array($cached) && ($cached['retry_after'] ?? 0) > time()) return null;
 		if (is_array($cached) && ($cached['time'] ?? 0) > time() - 604800 && is_string($cached['image'] ?? null)) {
 			return $cached['image'] !== '' ? $cached['image'] : ($this->cachedLogo($link) ?? '');
 		}
@@ -210,8 +218,12 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 		try {
 			$budgetFile = $directory . '/budget.json';
 			$budget = is_file($budgetFile) ? json_decode((string)file_get_contents($budgetFile), true) : [];
-			if (!is_array($budget) || ($budget['time'] ?? 0) < time() - 60) {
-				$budget = ['time' => time(), 'count' => 0, 'hosts' => []];
+			if (!is_array($budget)) $budget = [];
+			$hosts = is_array($budget['hosts'] ?? null) ? $budget['hosts'] : [];
+			$budget['hosts'] = array_filter($hosts, static fn(mixed $last): bool => is_int($last) && $last > time() - 30);
+			if (($budget['time'] ?? 0) < time() - 60) {
+				$budget['time'] = time();
+				$budget['count'] = 0;
 			}
 			$host = (string)parse_url($link, PHP_URL_HOST);
 			if (($budget['count'] ?? 0) >= 3 || ($budget['hosts'][$host] ?? 0) > time() - 30) {
@@ -236,15 +248,15 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 				},
 			]);
 			if ($response['fail']) {
-				$image = $this->cachedLogo($link) ?? '';
-			} else {
-				$base = $response['effective_url'] ?: $link;
-				$logo = $this->findLogo($html, $base);
-				if ($logo !== null) {
-					file_put_contents($this->logoCacheFile($link), json_encode(['time' => time(), 'image' => $logo], JSON_THROW_ON_ERROR), LOCK_EX);
-				}
-				$image = $this->findImage($html, $base, true) ?? $this->cachedLogo($link) ?? '';
+				file_put_contents($cache, json_encode(['time' => time(), 'retry_after' => time() + 300], JSON_THROW_ON_ERROR), LOCK_EX);
+				return null;
 			}
+			$base = $response['effective_url'] ?: $link;
+			$logo = $this->findLogo($html, $base);
+			if ($logo !== null) {
+				file_put_contents($this->logoCacheFile($link), json_encode(['time' => time(), 'image' => $logo], JSON_THROW_ON_ERROR), LOCK_EX);
+			}
+			$image = $this->findImage($html, $base, true) ?? $this->cachedLogo($link) ?? '';
 			file_put_contents($cache, json_encode(['time' => time(), 'image' => $image], JSON_THROW_ON_ERROR), LOCK_EX);
 			return $image;
 		} finally {
@@ -266,6 +278,45 @@ final class ThumbnailFallbackExtension extends Minz_Extension {
 		$cached = is_file($file) ? json_decode((string)file_get_contents($file), true) : null;
 		if (!is_array($cached) || ($cached['time'] ?? 0) <= time() - 604800 || !is_string($cached['image'] ?? null)) return null;
 		return $this->imageUrl($cached['image'], $link, true);
+	}
+
+	public function maintenance(): void {
+		if (!$this->cleaned) {
+			$this->cleaned = true;
+			try {
+				$this->cleanupCache();
+			} catch (Throwable $error) {
+				Minz_Log::warning('ThumbnailFallback: cache cleanup failed');
+			}
+		}
+		$this->backfill();
+	}
+
+	private function cleanupCache(): void {
+		$directory = $this->directory();
+		$lock = fopen($directory . '/cleanup.lock', 'c');
+		if ($lock === false) return;
+		try {
+			if (!flock($lock, LOCK_EX | LOCK_NB)) return;
+			$cursor = $directory . '/cleanup-offset.txt';
+			$offset = is_file($cursor) ? max(0, (int)file_get_contents($cursor)) : 0;
+			$files = new FilesystemIterator($directory);
+			try {
+				$files->seek($offset);
+			} catch (OutOfBoundsException $error) {
+				$files->rewind();
+				$offset = 0;
+			}
+			for ($count = 0; $count < 100 && $files->valid(); $count++, $offset++, $files->next()) {
+				if ($files->isLink() || !$files->isFile() ||
+					!preg_match('/^(?:page-|logo-)?[a-f0-9]{64}\.json$/D', $files->getFilename())) continue;
+				if ($files->getMTime() < time() - 604800) unlink($files->getPathname());
+			}
+			file_put_contents($cursor, $files->valid() ? (string)$offset : '0', LOCK_EX);
+		} finally {
+			flock($lock, LOCK_UN);
+			fclose($lock);
+		}
 	}
 
 	public function backfill(): void {

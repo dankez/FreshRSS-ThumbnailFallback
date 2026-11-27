@@ -3,7 +3,7 @@
 	"author": "dankez",
 	"url": "https://github.com/dankez/FreshRSS-ThumbnailFallback",
 	"description": "Configurable missing thumbnails from article content, page metadata, page images or the website logo, with bounded cached requests.",
-	"version": "1.1.0",
+	"version": "1.1.1",
 	"entrypoint": "ThumbnailFallback",
 	"type": "user"
 }

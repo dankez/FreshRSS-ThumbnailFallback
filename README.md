@@ -61,11 +61,20 @@ the article list. History backfill examines at most 100 entries per maintenance
 batch. It is intentionally gradual and respects the same request limits.
 
 - At most 3 article-page requests per process and per 60-second shared budget.
-- At least 30 seconds between requests to the same host within a budget window.
+- At least 30 seconds between requests to the same host, including across budget resets.
 - A 4-second request timeout, one redirect and a 2 MiB HTML response limit.
-- Seven-day page-result caching, including unsuccessful lookups.
+- Seven-day caching of successful page lookups, including pages without a suitable image.
+- Failed requests are retried after a five-minute cooldown, rather than marked complete.
+  FreshRSS's HTTP client also enforces its own `Retry-After` handling for rate limits.
 - Separate seven-day website-logo caching.
+- Maintenance gradually removes cache files older than seven days, examining up to
+  100 directory entries per pass. Settings, locks and backup files are not removed.
 - TLS verification and FreshRSS's protected HTTP client remain enabled.
+
+When an image offers responsive variants, the extension prefers the smallest
+variant at least 160 pixels wide (suitable for an 80-pixel thumbnail at 2x density).
+If all variants are smaller, it uses the largest available variant.
+Existing thumbnails are not resized or replaced.
 
 The extension stores image URLs, not image files. Readers' browsers load images
 from the source websites. Existing broken or expired thumbnails are not repaired.
@@ -87,6 +96,13 @@ existing FreshRSS username:
 
 ```sh
 php tests/images.php your_username
+```
+
+Standalone request, cache and responsive-image regression checks do not require
+a FreshRSS installation:
+
+```sh
+php tests/runtime.php
 ```
 
 The checks cover source priority and switches, logo caching, both entry hooks,
